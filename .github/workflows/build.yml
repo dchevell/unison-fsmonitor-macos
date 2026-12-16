@@ -24,7 +24,11 @@ jobs:
       - run: swift test
       - name: Build for Apple silicon and Intel
         run: |
-          swift build -c release --arch arm64 --arch x86_64
+          build=(swift build -c release --arch arm64 --arch x86_64)
+          "${build[@]}"
+          # Xcode 16 builds the universal binary without creating the usual release symlink.
+          bin=$("${build[@]}" --show-bin-path)
+          ln -sfn "$bin" .build/release
           helper=.build/release/unison-fsmonitor
           lipo "$helper" -verify_arch arm64
           lipo "$helper" -verify_arch x86_64
