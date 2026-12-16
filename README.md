@@ -129,3 +129,7 @@ a burst of 10,000 files.
 ```sh
 python3 Tests/measure.py .build/release/unison-fsmonitor
 ```
+
+## Licence
+
+[MIT](LICENSE) © 2026 Dave Chevell
