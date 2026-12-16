@@ -181,6 +181,49 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.read(), "CHANGES a")
         self.assertEqual(self.changes(), {"later"})
 
+    def test_root_replacement_burst(self) -> None:
+        changing, stage, old, stable = (self.root / x for x in ("changing", "stage", "old", "stable"))
+        for d in (changing, stage, stable):
+            d.mkdir()
+            (d / "file").touch()
+        for name in ("changing", "stable"):
+            self.start(path=name)
+            self.send("DONE")
+        self.settle()
+        self.send("WAIT a")
+        for _ in range(100):
+            changing.rename(old)
+            stage.rename(changing)
+            old.rename(stage)
+        self.assertEqual(self.read(), "CHANGES a")
+        self.assertEqual(self.settle(), {"changing"})
+        # Make a fresh edit under each path once things have settled down.
+        self.start(path="changing")
+        self.send("DONE")
+        self.settle()
+        (changing / "new").touch()
+        (stable / "other").touch()
+        self.assertEqual(self.settle(), {"changing/new", "stable/other"})
+
+    def test_root_spelling(self) -> None:
+        path = self.root / "example"
+        path.mkdir()
+        sensitive = not (self.root / "Example").exists()
+        for name in ("example", "Example", "EXAMPLE", "eXample"):
+            if sensitive:
+                path = self.root / name
+                path.mkdir(exist_ok=True)
+            else:
+                path = path.rename(self.root / name)
+            self.start(path=name)
+            self.send("DONE")
+            self.settle()
+        (path / "file").touch()
+        self.assertEqual(self.settle(), {"eXample/file"})
+        if sensitive:
+            (self.root / "example/other").touch()
+            self.assertEqual(self.settle(), {"example/other"})
+
     def test_edit_immediately_after_ack(self) -> None:
         time.sleep(0.35)
         self.start()

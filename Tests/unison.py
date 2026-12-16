@@ -30,8 +30,10 @@ class WatchSync(unittest.TestCase):
         (self.left / "seed/file").write_text("initial")
         for replica in (self.left, self.right):
             target = work / (replica.name + "-external")
-            target.mkdir()
-            (replica / "link").symlink_to("link" if cycle else target)
+            (target / "stage").mkdir(parents=True)
+            (target / "data").mkdir()
+            route = f"../{target.name}/stage/../data"
+            (replica / "link").symlink_to("link" if cycle else route)
         self.proc = subprocess.Popen(
             [unison, str(self.left), str(self.right), "-ui", "text", "-batch", "-repeat", "watch",
              "-log=false", "-confirmbigdel=false", "-debug", "fswatch+",
@@ -90,6 +92,22 @@ class WatchSync(unittest.TestCase):
 
     def test_link_registration_failure(self) -> None:
         self.launch(cycle=True)
+
+    def test_redirect_before_dotdot(self) -> None:
+        self.launch()
+        base = self.left.parent / "left-external"
+        alt = self.left.parent / "alt"
+        (alt / "stage").mkdir(parents=True)
+        (alt / "data").mkdir()
+
+        def redirect() -> None:
+            (base / "stage").rename(base / "old")
+            (base / "stage").symlink_to("../alt/stage")
+
+        self.sync(self.left, "link", redirect)
+        self.assertEqual((self.left / "link").resolve(), alt / "data")
+        self.sync(self.left, "link/new", lambda: (alt / "data/new").write_text("new route"))
+        self.assertEqual((self.right / "link/new").read_text(), "new route")
 
     def test_watch(self) -> None:
         self.launch()

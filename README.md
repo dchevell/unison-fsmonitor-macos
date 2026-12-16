@@ -51,10 +51,14 @@ look. There's no polling and nothing to start separately.
 
 * FSEvents watches directories recursively and batches changes for about
   100 ms. Before replying `OK` to Unison, we start the stream and check
-  we're still watching the same directory.
+  we're still watching the same directory. If it keeps getting replaced
+  while we're doing that, we can watch its parent until it settles down.
+  A change of case only counts as a different name on a case-sensitive
+  volume.
 * If Unison follows a symlink, we watch the target and keep an eye on the
   link itself. Unison gets the path it knows about, even if the file is
-  somewhere outside the replica.
+  somewhere outside the replica. Even the `stage` in `stage/../data`
+  matters. Replace it with a symlink and `..` can take you somewhere else.
 * If macOS drops events, moves the watched root or gives us a rescan
   request without a usable path, we set up the watch again and ask Unison
   to rescan that part of the replica. If we can't set up the watch, we
@@ -71,6 +75,10 @@ This relies on local filesystems that deliver FSEvents and filenames that
 can be represented in UTF-8. If macOS gives us no indication that anything
 changed, we won't know about it. That can happen with remote writes to a
 network share or edits through a hard link outside the watched directories.
+
+If you list a lot of individual files from the same busy directory in your
+profile, each can end up with its own stream watching the same parent.
+That costs more CPU than watching the directory once.
 
 ## Running the tests
 

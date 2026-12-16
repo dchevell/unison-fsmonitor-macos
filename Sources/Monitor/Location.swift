@@ -27,11 +27,12 @@ struct Directory: Equatable {
   let caseSensitive: Bool
 
   init(_ name: String) throws {
-    guard let resolved = realpath(name, nil) else { throw failure(name) }
+    guard let resolved = realpath(name, nil) else { throw LookupError(name) }
     defer { free(resolved) }
     var info = stat()
-    guard stat(resolved, &info) == 0 else { throw failure(name) }
-    guard info.st_mode & S_IFMT == S_IFDIR, let string = String(validatingCString: resolved) else {
+    guard stat(resolved, &info) == 0 else { throw LookupError(name) }
+    guard info.st_mode & S_IFMT == S_IFDIR else { throw LookupError(name, code: ENOTDIR) }
+    guard let string = String(validatingCString: resolved) else {
       throw MonitorError("Invalid watch directory \(name)")
     }
     path = components(string)
@@ -50,43 +51,67 @@ struct Directory: Equatable {
   }
 }
 
-private func failure(_ name: String) -> MonitorError {
-  MonitorError("\(name): \(String(cString: strerror(errno)))")
+private struct LookupError: Error, CustomStringConvertible {
+  let name: String
+  let code: Int32
+
+  init(_ name: String, code: Int32 = errno) {
+    self.name = name
+    self.code = code
+  }
+
+  var missing: Bool { code == ENOENT || code == ENOTDIR }
+  var description: String { "\(name): \(String(cString: strerror(code)))" }
 }
 
 struct Location: Equatable {
-  struct Link: Equatable {
-    let parent: Directory
-    let name: String
+  struct Dependency: Equatable {
+    let directory: Directory
+    let child: String?
+
+    func matches(_ event: Path) -> Bool {
+      // Replacing stage can change where stage/../data points. Editing a file in stage can't.
+      (child != nil || event.count <= directory.path.count)
+        && directory.matches(event, child: child)
+    }
   }
 
   let directory: Directory
   // If we're watching a parent, this is the only child we're interested in.
   let child: String?
-  let links: [Link]
+  let dependencies: [Dependency]
 
   var roots: [String] {
-    Array(Set(([directory] + links.map(\.parent)).map { absolute($0.path) }))
+    Array(Set(([directory] + dependencies.map(\.directory)).map { absolute($0.path) }))
   }
 
   // realpath alone would give us the right directory, but we'd have no
   // idea if someone changed a symlink along the way.
-  init(_ path: Path, follow: Bool) throws {
+  init(_ path: Path, follow: Bool, anchorDepth: Int = .max) throws {
     var todo = Array(path.reversed())
     var parent: Path = []
-    var links: [Link] = []
+    var dependencies: [Dependency] = []
     var child: String?
     var hops = 0
     while let name = todo.popLast() {
       if name == "." { continue }
       if name == ".." {
+        // We can't just cancel out stage/.. in stage/../data. If stage
+        // becomes a symlink, .. takes us to its target's parent.
+        // WatchRoot already covers the parents of directories we watch.
+        if !parent.isEmpty
+          && !dependencies.contains(where: { $0.directory.path.starts(with: parent) })
+        {
+          dependencies.append(Dependency(directory: try Directory(absolute(parent)), child: nil))
+        }
         _ = parent.popLast()
         continue
       }
       let full = absolute(parent + [name])
       var info = stat()
       if lstat(full, &info) != 0 {
-        guard errno == ENOENT || errno == ENOTDIR else { throw failure(full) }
+        let error = LookupError(full)
+        guard error.missing else { throw error }
         child = name
         break
       }
@@ -98,10 +123,10 @@ struct Location: Equatable {
         guard hops <= MAXSYMLINKS else { throw MonitorError("Too many links at \(full)") }
         let base = absolute(parent)
         var volume = statfs()
-        guard statfs(base, &volume) == 0 else { throw failure(base) }
+        guard statfs(base, &volume) == 0 else { throw LookupError(base) }
         // We'd end up watching / just to follow /tmp. The link is on a read-only volume.
         if volume.f_flags & UInt32(MNT_RDONLY) == 0 {
-          links.append(Link(parent: try Directory(base), name: name))
+          dependencies.append(Dependency(directory: try Directory(base), child: name))
         }
         let target = try FileManager.default.destinationOfSymbolicLink(atPath: full)
         if target.utf8.first == 47 { parent.removeAll() }
@@ -111,8 +136,17 @@ struct Location: Equatable {
       }
       if child != nil { break }
     }
-    self.directory = try Directory(absolute(parent))
+    while parent.count > anchorDepth { child = parent.removeLast() }
+    while true {
+      do {
+        self.directory = try Directory(absolute(parent))
+        break
+      } catch let error as LookupError where error.missing && !parent.isEmpty {
+        // It was there when we called lstat. Try its parent.
+        child = parent.removeLast()
+      }
+    }
     self.child = child
-    self.links = links
+    self.dependencies = dependencies
   }
 }

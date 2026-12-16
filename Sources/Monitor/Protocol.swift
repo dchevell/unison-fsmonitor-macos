@@ -59,6 +59,18 @@ private final class Replica {
     self.root = root
   }
 
+  func includes(_ path: Path, under base: Path) -> Bool {
+    guard path.count >= base.count else { return false }
+    for i in base.indices where path[i] != base[i] {
+      // It's the volume the name lives on that counts. A symlink might
+      // point to a volume with different rules about case.
+      guard path[i].caseInsensitiveCompare(base[i]) == .orderedSame,
+        pathconf(absolute(root + base.prefix(i)), _PC_CASE_SENSITIVE) == 0
+      else { return false }
+    }
+    return true
+  }
+
   func covers(_ base: Path) throws -> Bool {
     // Unison sends START for incremental scans too. We may already be
     // watching this path, unless a symlink took us somewhere else.
@@ -160,8 +172,17 @@ private final class Replica {
         try existing.refresh()
       } else if try !replica.covers(base) {
         replica.roots[base] = try watch(replica, base, follow: false)
+        // Otherwise we'd report the same edit once for each spelling.
+        // Ask for a rescan in case the old stream still had events queued.
+        for old in replica.roots.keys
+        where old != base && old.count == base.count
+          && replica.includes(old, under: base)
+        {
+          replica.roots.removeValue(forKey: old)
+          replica.changes.insert(base)
+        }
       }
-      scan = (id, base, Set(replica.links.keys.filter { $0.starts(with: base) }))
+      scan = (id, base, Set(replica.links.keys.filter { replica.includes($0, under: base) }))
       send("OK")
     case ("WAIT", 1):
       waiting.insert(args[0])

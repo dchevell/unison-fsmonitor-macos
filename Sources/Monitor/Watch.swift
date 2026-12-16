@@ -26,7 +26,7 @@ final class Watch {
   }
 
   func covers(_ descendant: Location) -> Bool {
-    descendant.links == location.links
+    descendant.dependencies == location.dependencies
       && descendant.directory.path.starts(with: location.directory.path)
   }
 
@@ -71,6 +71,7 @@ final class Watch {
 
   private func install(_ candidate: Location) throws {
     var next = candidate
+    var depth = Int.max
     // The directory can change between looking it up and starting the
     // stream. Check again before we tell Unison it's safe to start scanning.
     for _ in 0..<4 {
@@ -78,9 +79,17 @@ final class Watch {
       if let stream { stop(stream) }
       stream = replacement
       location = next
-      next = try Location(path, follow: follow)
+      next = try Location(path, follow: follow, anchorDepth: depth)
       if next == location { return }
       changed(logical)
+      // If something keeps swapping the directory out from under us,
+      // try its parent. We still need to follow any symlinks on the way.
+      if location.directory != next.directory && location.dependencies == next.dependencies {
+        let before = location.directory.path.count
+        let after = next.directory.path.count
+        depth = before == after ? max(0, before - 1) : min(before, after)
+        next = try Location(path, follow: follow, anchorDepth: depth)
+      }
     }
     throw MonitorError("Watch path kept changing: \(absolute(path))")
   }
@@ -103,7 +112,7 @@ final class Watch {
     }
     let event = components(name)
     let dir = location.directory
-    if location.links.contains(where: { $0.parent.matches(event, child: $0.name) }) {
+    if location.dependencies.contains(where: { $0.matches(event) }) {
       try refresh(report: true)
     } else if dir.matches(event, child: location.child) {
       if location.child != nil || event.count <= dir.path.count {
