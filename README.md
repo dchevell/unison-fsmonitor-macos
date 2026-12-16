@@ -28,23 +28,23 @@ swift build -c release
 helper="$PWD/.build/release/unison-fsmonitor"
 ```
 
-Alternatively, [GitHub Actions](https://github.com/dchevell/unison-fsmonitor-macos/actions/workflows/build.yml?query=branch%3Amain)
-builds a single executable for Apple silicon and Intel. If you're signed in
-to GitHub, open a successful run on `main` and download `unison-fsmonitor-macos`
-under **Artifacts**. Tagged builds also go up on the
-[releases page](https://github.com/dchevell/unison-fsmonitor-macos/releases).
+I'll put signed builds on the [releases page](https://github.com/dchevell/unison-fsmonitor-macos/releases)
+once Apple has notarised them.
 
-Unzip the download, then run these commands from the directory containing
-the archive and its checksum.
+If you want to try what's on `main`, [GitHub Actions](https://github.com/dchevell/unison-fsmonitor-macos/actions/workflows/build.yml?query=branch%3Amain)
+builds a single executable for Apple silicon and Intel. Sign in to GitHub,
+open a successful run and download `unison-fsmonitor-macos` under **Artifacts**.
+These builds have an ad hoc signature and haven't been notarised by Apple.
+If macOS blocks one, I'd build it locally.
+
+Unzip the Actions download first. For either download, run the following
+from the directory containing the archive and its checksum.
 
 ```sh
 shasum -a 256 -c unison-fsmonitor-macos.tar.gz.sha256
 tar -xzf unison-fsmonitor-macos.tar.gz
 helper="$PWD/unison-fsmonitor"
 ```
-
-The download has an ad hoc signature and hasn't been notarised by Apple.
-If macOS blocks it, I'd build it locally.
 
 ## Trying it out
 
