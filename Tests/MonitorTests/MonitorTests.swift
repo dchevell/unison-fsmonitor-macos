@@ -1,0 +1,125 @@
+import CoreServices
+import Foundation
+import Testing
+
+@testable import Monitor
+
+@MainActor
+struct MonitorTests {
+  private let files = FileManager.default
+  private let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+    .appendingPathComponent(UUID().uuidString)
+
+  @Test func protocolAndEncoding() throws {
+    var lines: [String] = []
+    let monitor = Monitor { lines.append($0) }
+    try monitor.command("VERSION 1")
+    try monitor.command("RESET absent")
+    try monitor.command("START r%201 \(quote(temp.path)) ")
+    try monitor.command("DIR ")
+    try monitor.command("DIR space%20%25%0a%09+%23/%C3%A9")
+    try monitor.command("DONE")
+    try monitor.command("WAIT r%201")
+    try monitor.command("WAIT other")
+    try monitor.command("CHANGES r%201")
+    try monitor.command("RESET r%201")
+    try monitor.command("CHANGES r%201")
+    #expect(lines == ["VERSION 1", "OK", "OK", "OK", "DONE", "DONE"])
+    try monitor.command("START r \(quote(temp.path))")
+    try monitor.command("DIR")
+    try monitor.command("LINK")
+    try monitor.command("DONE")
+    #expect(lines.suffix(3) == ["OK", "OK", "OK"])
+    let special = "a/💻 %#+\n\t/\u{301}x"
+    #expect(quote(special).removingPercentEncoding == special)
+    #expect(components(special) == ["a", "💻 %#+\n\t", "\u{301}x"])
+    for bad in [
+      "", "BOGUS", "DIR x", "DONE", "START x", "START r /x ../x",
+      "START x relative ", "RESET %", "WAIT %GG", "WAIT %00",
+    ] {
+      #expect(throws: MonitorError.self) { try monitor.command(bad) }
+    }
+    #expect(throws: MonitorError.self) { try Monitor { _ in }.command("VERSION 2") }
+  }
+
+  @Test func snapshotsAndPressure() {
+    var dirty = Changes()
+    dirty.insert(["foo", "bar"])
+    dirty.insert(["foo"])
+    dirty.insert(["foo"])
+    dirty.insert(["foobar"])
+    let first = dirty.take()
+    dirty.insert(["foo", "later"])
+    #expect(first == [["foo"], ["foobar"]])
+    #expect(dirty.take() == [["foo", "later"]])
+    for i in 0..<20_000 { dirty.insert(["child", String(i)]) }
+    #expect(dirty.take() == [["child"]])
+    for i in 0..<5000 { dirty.insert(["child", String(i)]) }
+    dirty.insert(["outside"])
+    #expect(dirty.take() == [[]])
+    #expect(dirty.isEmpty)
+  }
+
+  @Test func lossAndCoalescing() async throws {
+    try files.createDirectory(at: temp, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: temp) }
+    let base = temp.appendingPathComponent("scope")
+    try files.createDirectory(at: base, withIntermediateDirectories: false)
+    var changes: [Path] = []
+    let watch = try Watch(root: components(temp.path), logical: ["scope"], follow: false) {
+      changes.append($0)
+    }
+    let physical = absolute(try Directory(base.path).path)
+    let scan = UInt32(kFSEventStreamEventFlagMustScanSubDirs)
+    try watch.event(physical + "/nested", flags: scan)
+    #expect(changes == [["scope", "nested"]])
+    try watch.event(physical + "/alias", flags: UInt32(kFSEventStreamEventFlagItemIsHardlink))
+    #expect(changes.last == ["scope"])
+    for flag in [
+      kFSEventStreamEventFlagUserDropped, kFSEventStreamEventFlagKernelDropped,
+      kFSEventStreamEventFlagEventIdsWrapped, kFSEventStreamEventFlagRootChanged,
+      kFSEventStreamEventFlagMount, kFSEventStreamEventFlagUnmount,
+    ] {
+      changes.removeAll()
+      try watch.event(physical + "/possibly-misleading", flags: UInt32(flag))
+      #expect(changes == [["scope"]])
+    }
+    // Even without a path, we need to pick up the replacement directory.
+    try files.removeItem(at: base)
+    changes.removeAll()
+    try watch.event(nil, flags: scan)
+    #expect(changes == [["scope"]])
+    // These are real FSEvents from here on. Seeing the directory come
+    // back is only half the test. We also need to see a file inside it.
+    defer { withExtendedLifetime(watch) {} }
+    changes.removeAll()
+    try files.createDirectory(at: base, withIntermediateDirectories: false)
+    for _ in 0..<60 where changes.isEmpty { try await Task.sleep(nanoseconds: 50_000_000) }
+    #expect(changes.contains(["scope"]))
+    try Data("new".utf8).write(to: base.appendingPathComponent("independent"))
+    let expected = ["scope", "independent"]
+    for _ in 0..<60 where !changes.contains(expected) {
+      try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    #expect(changes.contains(expected))
+  }
+
+  @Test func failedRecoveryThrows() throws {
+    try files.createDirectory(at: temp, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: temp) }
+    let watch = try Watch(root: components(temp.path), logical: ["link"], follow: true) { _ in }
+    try files.createSymbolicLink(atPath: temp.path + "/link", withDestinationPath: "link")
+    #expect(throws: MonitorError.self) { try watch.event(nil, flags: 0) }
+  }
+
+  @Test func caseAndNormalization() throws {
+    let dir = temp.appendingPathComponent("Café")
+    try files.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: temp) }
+    let location = try Location(components(dir.path), follow: false)
+    let parent = try Directory(temp.path).path
+    #expect(location.directory.matches(parent + ["Cafe\u{301}", "child"]))
+    #expect(location.directory.matches(parent + ["CAFÉ"]) == !location.directory.caseSensitive)
+    #expect(!location.directory.matches(parent + ["Caféteria"]))
+  }
+}

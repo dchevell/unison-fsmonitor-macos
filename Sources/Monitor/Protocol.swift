@@ -1,0 +1,179 @@
+import Foundation
+
+func quote(_ value: String) -> String {
+  value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)!
+}
+
+private func relative(_ value: String) throws -> Path {
+  let parts = components(value)
+  guard parts.joined(separator: "/") == value, !parts.contains(".."), !parts.contains(".") else {
+    throw MonitorError("Invalid relative path \(value)")
+  }
+  return parts
+}
+
+struct Changes {
+  private var paths = Set<Path>()
+  private var overflow: Path?
+  var isEmpty: Bool { paths.isEmpty && overflow == nil }
+
+  mutating func insert(_ path: Path) {
+    if overflow == nil && !path.isEmpty && paths.count < 4096 {
+      paths.insert(path)
+      return
+    }
+    // Ask Unison to scan the closest common parent. If that's the root,
+    // an empty path tells Unison to check all its configured paths.
+    var prefix = overflow ?? path
+    for other in paths {
+      while !other.starts(with: prefix) { prefix.removeLast() }
+      if prefix.isEmpty { break }
+    }
+    while !path.starts(with: prefix) { prefix.removeLast() }
+    overflow = prefix
+    paths.removeAll()
+  }
+
+  mutating func take() -> [Path] {
+    if let overflow {
+      self.overflow = nil
+      return [overflow]
+    }
+    var result: [Path] = []
+    for path in paths.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
+      if let last = result.last, path.starts(with: last) { continue }
+      result.append(path)
+    }
+    paths.removeAll()
+    return result
+  }
+}
+
+private final class Replica {
+  let root: Path
+  var roots: [Path: Watch] = [:]
+  var links: [Path: Watch] = [:]
+  var changes = Changes()
+
+  init(_ root: Path) {
+    self.root = root
+  }
+
+  func covers(_ base: Path) throws -> Bool {
+    // Unison sends START for incremental scans too. We may already be
+    // watching this path, unless a symlink took us somewhere else.
+    var parent = base
+    while parent.popLast() != nil {
+      if let watch = links[parent] ?? roots[parent] {
+        try watch.refresh()
+        return try watch.covers(Location(root + base, follow: false))
+      }
+    }
+    return false
+  }
+}
+
+@MainActor final class Monitor {
+  private let send: (String) -> Void
+  private var negotiated = false
+  private var debug = false
+  private var replicas: [String: Replica] = [:]
+  private var waiting = Set<String>()
+  private var scan: (id: String, base: Path, stale: Set<Path>)?
+
+  init(send: @escaping (String) -> Void) {
+    self.send = send
+    send("VERSION 1")
+  }
+
+  private func wake() {
+    guard !waiting.isEmpty else { return }
+    let ready = waiting.filter { replicas[$0]?.changes.isEmpty == false }
+    if !ready.isEmpty {
+      waiting.removeAll()
+      send("CHANGES " + ready.sorted().map(quote).joined(separator: " "))
+    }
+  }
+
+  private func watch(_ replica: Replica, _ path: Path, follow: Bool) throws -> Watch {
+    try Watch(root: replica.root, logical: path, follow: follow) {
+      [weak self, weak replica] change in
+      replica?.changes.insert(change)
+      self?.wake()
+    }
+  }
+
+  func command(_ line: String) throws {
+    if debug { try FileHandle.standardError.write(contentsOf: Data("fsmonitor: \(line)\n".utf8)) }
+    if !negotiated {
+      guard line == "VERSION 1" else { throw MonitorError("Expected VERSION 1") }
+      negotiated = true
+      return
+    }
+
+    let fields = line.split(separator: " ", omittingEmptySubsequences: false)
+    let args = try fields.dropFirst().map { field in
+      guard let value = field.removingPercentEncoding, !value.utf8.contains(0) else {
+        throw MonitorError("Invalid percent-encoded argument")
+      }
+      return value
+    }
+    let cmd = fields[0]
+    if cmd != "WAIT" { waiting.removeAll() }
+    if let scan, let replica = replicas[scan.id] {
+      switch (cmd, args.count) {
+      case ("DIR", 0...1):
+        // START or LINK already covers the directories underneath it.
+        _ = try relative(args.first ?? "")
+        send("OK")
+      case ("LINK", 0...1):
+        let path = scan.base + (try relative(args.first ?? ""))
+        if let existing = replica.links[path] {
+          try existing.refresh()
+        } else {
+          replica.links[path] = try watch(replica, path, follow: true)
+        }
+        self.scan?.stale.remove(path)
+        send("OK")
+      case ("DONE", 0):
+        for path in scan.stale { replica.links.removeValue(forKey: path) }
+        self.scan = nil
+      default:
+        throw MonitorError("Invalid scan command \(cmd)")
+      }
+      return
+    }
+
+    switch (cmd, args.count) {
+    case ("DEBUG", 0):
+      debug = true
+    case ("START", 2...3):
+      let id = args[0]
+      let root = components(args[1])
+      let base = try relative(args.count == 3 ? args[2] : "")
+      let replica = replicas[id] ?? Replica(root)
+      guard !id.isEmpty, args[1].utf8.first == 47, root == replica.root else {
+        throw MonitorError("Invalid replica in START")
+      }
+      replicas[id] = replica
+      if let existing = replica.roots[base] {
+        try existing.refresh()
+      } else if try !replica.covers(base) {
+        replica.roots[base] = try watch(replica, base, follow: false)
+      }
+      scan = (id, base, Set(replica.links.keys.filter { $0.starts(with: base) }))
+      send("OK")
+    case ("WAIT", 1):
+      waiting.insert(args[0])
+      wake()
+    case ("CHANGES", 1):
+      let batch = replicas[args[0]]?.changes.take() ?? []
+      for path in batch { send("RECURSIVE " + quote(path.joined(separator: "/"))) }
+      send("DONE")
+    case ("RESET", 1):
+      replicas.removeValue(forKey: args[0])
+    default:
+      throw MonitorError("Invalid command \(cmd)")
+    }
+  }
+}
