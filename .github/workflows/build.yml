@@ -1,0 +1,64 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - run: swift test
+      - name: Build for Apple silicon and Intel
+        run: |
+          swift build -c release --arch arm64 --arch x86_64
+          helper=.build/release/unison-fsmonitor
+          lipo "$helper" -verify_arch arm64
+          lipo "$helper" -verify_arch x86_64
+          codesign --force --sign - "$helper"
+          codesign --verify --all-architectures "$helper"
+      - name: Test the release build
+        run: python3 Tests/helper.py -v
+      - name: Package the executable
+        run: |
+          tar -czf unison-fsmonitor-macos.tar.gz -C .build/release unison-fsmonitor
+          shasum -a 256 unison-fsmonitor-macos.tar.gz > unison-fsmonitor-macos.tar.gz.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unison-fsmonitor-macos
+          path: |
+            unison-fsmonitor-macos.tar.gz
+            unison-fsmonitor-macos.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unison-fsmonitor-macos
+      - name: Publish the tagged build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shasum -a 256 -c unison-fsmonitor-macos.tar.gz.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes \
+            unison-fsmonitor-macos.tar.gz unison-fsmonitor-macos.tar.gz.sha256

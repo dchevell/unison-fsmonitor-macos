@@ -15,23 +15,46 @@ The trick is to watch the nearest directory that does exist. That lets
 Unison get on with the first sync. Even if the path is missing on both
 sides, you can create it later and Unison will pick it up.
 
-## Trying it out
+## Getting a copy
 
 I've tested this with Unison 2.54.0. The deployment target is macOS 12.
-You'll need a Swift 6 toolchain and the macOS SDK to build it. There are
-no other dependencies.
+
+If you've got Swift 6 and the macOS SDK, building it yourself is probably
+the easiest option. There are no other dependencies. From the repo directory
+run the following.
 
 ```sh
 swift build -c release
+helper="$PWD/.build/release/unison-fsmonitor"
 ```
 
+Alternatively, [GitHub Actions](https://github.com/dchevell/unison-fsmonitor-macos/actions/workflows/build.yml?query=branch%3Amain)
+builds a single executable for Apple silicon and Intel. If you're signed in
+to GitHub, open a successful run on `main` and download `unison-fsmonitor-macos`
+under **Artifacts**. Tagged builds also go up on the
+[releases page](https://github.com/dchevell/unison-fsmonitor-macos/releases).
+
+Unzip the download, then run these commands from the directory containing
+the archive and its checksum.
+
+```sh
+shasum -a 256 -c unison-fsmonitor-macos.tar.gz.sha256
+tar -xzf unison-fsmonitor-macos.tar.gz
+helper="$PWD/unison-fsmonitor"
+```
+
+The download has an ad hoc signature and hasn't been notarised by Apple.
+If macOS blocks it, I'd build it locally.
+
+## Trying it out
+
 If you've already got a copy of `unison-fsmonitor` installed, you can try
-this one without replacing it. Run this from the repo directory with your
-own profile name in place of `myprofile`.
+this one without replacing it. In the same shell, substitute your own
+profile name for `myprofile`.
 
 ```sh
 bin=$(mktemp -d)
-ln -s "$PWD/.build/release/unison-fsmonitor" "$bin/unison-fsmonitor-2.54"
+ln -s "$helper" "$bin/unison-fsmonitor-2.54"
 PATH="$bin:$PATH" unison myprofile -repeat watch -debug fswatch
 ```
 
@@ -40,7 +63,7 @@ started. [Unison looks for the versioned name first](https://github.com/bcpierce
 then `unison-fsmonitor`. For each name it looks alongside Unison itself
 before checking `PATH`.
 
-To keep using it, copy `.build/release/unison-fsmonitor` somewhere on
+To keep using it, copy `unison-fsmonitor` somewhere on
 Unison's `PATH`, bearing that search order in mind. If you're syncing two
 Macs over SSH, each Mac needs its own copy of a monitor.
 
