@@ -60,5 +60,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Publishing from GitHub can create the tag and the release in one go.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --generate-notes
