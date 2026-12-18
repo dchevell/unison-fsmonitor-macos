@@ -64,14 +64,27 @@ struct Directory: Equatable {
 private struct LookupError: Error, CustomStringConvertible {
   let name: String
   let code: Int32
+  let pathChanged: Bool
 
-  init(_ name: String, code: Int32 = errno) {
+  init(_ name: String, code: Int32 = errno, readingLink: Bool = false) {
     self.name = name
     self.code = code
+    // readlink returns EINVAL if the entry is no longer a symlink.
+    pathChanged = code == ENOENT || code == ENOTDIR || (readingLink && code == EINVAL)
   }
 
-  var missing: Bool { code == ENOENT || code == ENOTDIR }
   var description: String { "\(name): \(String(cString: strerror(code)))" }
+}
+
+func linkTarget(_ name: String) throws -> String {
+  var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX))
+  let count = readlink(name, &buffer, buffer.count)
+  guard count >= 0 else { throw LookupError(name, readingLink: true) }
+  guard count < buffer.count else { throw LookupError(name, code: ENAMETOOLONG) }
+  guard let target = String(bytes: buffer[..<count], encoding: .utf8) else {
+    throw MonitorError("Invalid UTF-8 in link target at \(name)")
+  }
+  return target
 }
 
 struct Location: Equatable {
@@ -95,9 +108,29 @@ struct Location: Equatable {
     Array(Set(([directory] + dependencies.map(\.directory)).map { absolute($0.path) }))
   }
 
-  // realpath alone would give us the right directory, but we'd have no
-  // idea if someone changed a symlink along the way.
-  init(_ path: Path, follow: Bool, anchorDepth: Int = .max) throws {
+  init(
+    _ path: Path, follow: Bool, anchorDepth: Int = .max,
+    readLink: (String) throws -> String = linkTarget
+  ) throws {
+    // A link or its parent can disappear between lstat and readlink.
+    // Start from scratch as the replacement might point somewhere else.
+    var retries = 0
+    while true {
+      do {
+        self = try Location(
+          resolving: path, follow: follow, anchorDepth: anchorDepth, readLink: readLink)
+        return
+      } catch let error as LookupError where error.pathChanged {
+        guard retries < 8 else { throw MonitorError("Watch path kept changing: \(absolute(path))") }
+        retries += 1
+      }
+    }
+  }
+
+  private init(
+    resolving path: Path, follow: Bool, anchorDepth: Int,
+    readLink: (String) throws -> String
+  ) throws {
     var todo = Array(path.reversed())
     var parent: Path = []
     var dependencies: [Dependency] = []
@@ -121,7 +154,7 @@ struct Location: Equatable {
       var info = stat()
       if lstat(full, &info) != 0 {
         let error = LookupError(full)
-        guard error.missing else { throw error }
+        guard error.pathChanged else { throw error }
         child = name
         break
       }
@@ -138,7 +171,7 @@ struct Location: Equatable {
         if volume.f_flags & UInt32(MNT_RDONLY) == 0 {
           dependencies.append(Dependency(directory: try Directory(base), child: name))
         }
-        let target = try FileManager.default.destinationOfSymbolicLink(atPath: full)
+        let target = try readLink(full)
         if target.utf8.first == 47 { parent.removeAll() }
         todo.append(contentsOf: components(target).reversed())
       default:
@@ -151,7 +184,7 @@ struct Location: Equatable {
       do {
         self.directory = try Directory(absolute(parent))
         break
-      } catch let error as LookupError where error.missing && !parent.isEmpty {
+      } catch let error as LookupError where error.pathChanged && !parent.isEmpty {
         // It was there when we called lstat. Try its parent.
         child = parent.removeLast()
       }

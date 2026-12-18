@@ -147,6 +147,28 @@ class Helper(unittest.TestCase):
         (second / "stale").touch()
         self.assertEqual(self.settle(), set())
 
+    def test_link_replacement(self) -> None:
+        link = self.root / "current"
+        targets = [self.temp / name for name in ("first", "second")]
+        for target in targets:
+            target.mkdir()
+        link.symlink_to(targets[0])
+        self.start()
+        self.ack("LINK current")
+        self.send("DONE")
+        self.settle()
+        for count, interval in [(15, 0.1), (100, 0)]:
+            for i in range(count):
+                link.unlink()
+                link.symlink_to(targets[i % 2])
+                if interval:
+                    time.sleep(interval)
+            self.assertIn("current", self.settle())
+            # The last replacement may be the last event we get on the link itself.
+            name = f"after-{count}"
+            (targets[(count - 1) % 2] / name).touch()
+            self.assertEqual(self.settle(), {f"current/{name}"})
+
     def test_overlapping_start_through_link(self) -> None:
         external = self.temp / "external"
         (external / "part").mkdir(parents=True)

@@ -112,6 +112,40 @@ struct MonitorTests {
     #expect(throws: MonitorError.self) { try watch.event(nil, flags: 0) }
   }
 
+  @Test func linkReplacedDuringLookup() throws {
+    try files.createDirectory(at: temp, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: temp) }
+    let path = try Directory(temp.path).path + ["current"]
+    let name = absolute(path)
+    for replace in [false, true] {
+      try files.createSymbolicLink(atPath: name, withDestinationPath: "old")
+      let location = try Location(path, follow: true) { link in
+        #expect(link == name)
+        try files.removeItem(atPath: link)
+        if replace { try Data().write(to: URL(fileURLWithPath: link)) }
+        return try linkTarget(link)
+      }
+      #expect(location.directory.path == path.dropLast())
+      #expect(location.child == "current")
+      #expect(location.dependencies.isEmpty)
+    }
+  }
+
+  @Test func linkLookupHasABoundedRetry() throws {
+    try files.createDirectory(at: temp, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: temp) }
+    let path = try Directory(temp.path).path + ["current"]
+    try files.createSymbolicLink(atPath: absolute(path), withDestinationPath: "target")
+    var attempts = 0
+    #expect(throws: MonitorError.self) {
+      try Location(path, follow: true) { _ in
+        attempts += 1
+        return try linkTarget(absolute(path + ["missing"]))
+      }
+    }
+    #expect(attempts == 9)
+  }
+
   @Test func caseAndNormalization() throws {
     let dir = temp.appendingPathComponent("Café")
     try files.createDirectory(at: dir, withIntermediateDirectories: true)
