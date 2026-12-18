@@ -119,6 +119,12 @@ jobs:
           printf %s "$CERTIFICATE" | base64 -D > "$p12"
           security import "$p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          # codesign can miss the intermediate in a temporary keychain, even with --keychain.
+          security find-certificate -c "Developer ID Application:" -p "$keychain" > "$RUNNER_TEMP/leaf.pem"
+          if ! security verify-cert -q -L -p codeSign -c "$RUNNER_TEMP/leaf.pem"; then
+            security find-certificate -c "Developer ID Certification Authority" -p "$keychain" > "$RUNNER_TEMP/ca.pem"
+            security add-certificates -k "$HOME/Library/Keychains/login.keychain-db" "$RUNNER_TEMP/ca.pem"
+          fi
           chmod 755 unison-fsmonitor
           codesign --force --sign "Developer ID Application" --keychain "$keychain" \
             --identifier io.github.dchevell.unison-fsmonitor --options runtime --timestamp unison-fsmonitor
