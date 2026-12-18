@@ -18,7 +18,7 @@ class Helper(unittest.TestCase):
         self.root.mkdir()
         self.proc = self.enterContext(subprocess.Popen(
             [".build/release/unison-fsmonitor"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            bufsize=0,
+            stderr=subprocess.PIPE, bufsize=0,
         ))
         self.addCleanup(self.stop)
         self.buffer = b""
@@ -263,6 +263,22 @@ class Helper(unittest.TestCase):
         self.send(f"START a {quote(str(self.root))} " + "a" * 300)
         self.assertTrue(self.read().startswith("ERROR "))
         self.assertEqual(self.proc.wait(timeout=2), 1)
+        self.assertIn(str(self.root), self.proc.stderr.read().decode())
+
+    def test_link_failure_between_commands(self) -> None:
+        link = self.root / "current"
+        link.symlink_to("target")
+        self.start()
+        self.ack("LINK current")
+        self.send("DONE")
+        self.settle()
+        replacement = self.temp / "replacement"
+        replacement.symlink_to("current")
+        replacement.replace(link)
+        reason = f"Too many links at {link}"
+        self.assertEqual(unquote(self.read()), f"ERROR {reason}")
+        self.assertEqual(self.proc.wait(timeout=2), 1)
+        self.assertEqual(self.proc.stderr.read().decode(), f"unison-fsmonitor: {reason}\n")
 
 
 if __name__ == "__main__":

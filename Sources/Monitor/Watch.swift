@@ -64,7 +64,8 @@ final class Watch {
     guard FSEventStreamStart(stream) else {
       FSEventStreamInvalidate(stream)
       FSEventStreamRelease(stream)
-      throw MonitorError("Cannot start FSEvents for \(absolute(path))")
+      throw MonitorError(
+        "Cannot start FSEvents for \(absolute(path)). macOS may have run out of event streams.")
     }
     return stream
   }

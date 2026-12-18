@@ -9,7 +9,12 @@ private func send(_ line: String) {
 }
 
 func fail(_ error: Error) -> Never {
-  send("ERROR " + quote(String(describing: error)))
+  // If a watch fails between commands, Unison can hit a broken pipe
+  // before it reads the error. It passes our stderr through.
+  let message = String(describing: error)
+  let line = message.split(whereSeparator: \.isNewline).joined(separator: " ")
+  try? FileHandle.standardError.write(contentsOf: Data("unison-fsmonitor: \(line)\n".utf8))
+  send("ERROR " + quote(message))
   exit(EXIT_FAILURE)
 }
 
