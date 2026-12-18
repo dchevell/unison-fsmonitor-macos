@@ -78,7 +78,9 @@ private struct LookupError: Error, CustomStringConvertible {
 
 func linkTarget(_ name: String) throws -> String {
   var buffer = [UInt8](repeating: 0, count: Int(PATH_MAX))
-  let count = readlink(name, &buffer, buffer.count)
+  let count = buffer.withUnsafeMutableBytes { bytes in
+    readlink(name, bytes.bindMemory(to: CChar.self).baseAddress, bytes.count)
+  }
   guard count >= 0 else { throw LookupError(name, readingLink: true) }
   guard count < buffer.count else { throw LookupError(name, code: ENAMETOOLONG) }
   guard let target = String(bytes: buffer[..<count], encoding: .utf8) else {

@@ -128,6 +128,13 @@ struct MonitorTests {
     #expect(throws: MonitorError.self) { try watch.event(nil, flags: 0) }
   }
 
+  @Test func readLinkTarget() throws {
+    let target = String(repeating: "../café and tea/", count: 40) + "💻"
+    try files.createSymbolicLink(atPath: temp.path, withDestinationPath: target)
+    defer { try? files.removeItem(at: temp) }
+    #expect(try linkTarget(temp.path) == target)
+  }
+
   @Test func linkReplacedDuringLookup() throws {
     try files.createDirectory(at: temp, withIntermediateDirectories: true)
     defer { try? files.removeItem(at: temp) }

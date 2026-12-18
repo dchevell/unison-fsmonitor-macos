@@ -36,11 +36,8 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - run: swift test --no-parallel
-        id: tests
-      - name: Reproduce test failures with Address Sanitizer
-        if: failure() && steps.tests.outcome == 'failure'
-        run: ASAN_OPTIONS=handle_segv=1 swift test --no-parallel --sanitize address
+      - run: ASAN_OPTIONS=handle_segv=1 swift test --sanitize address
+      - run: swift test
       - name: Build for Apple silicon and Intel
         run: |
           build=(swift build -c release --arch arm64 --arch x86_64)
