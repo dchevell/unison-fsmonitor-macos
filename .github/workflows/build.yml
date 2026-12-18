@@ -36,7 +36,14 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
-      - run: swift test
+      - run: swift test --no-parallel
+      - name: Show the stack if the tests crashed
+        if: failure()
+        run: |
+          shopt -s nullglob
+          for report in "$HOME"/Library/Logs/DiagnosticReports/*[Tt]est*.ips; do
+            jq -r '.threads[]? | select(.triggered) | .frames[].symbol' "$report"
+          done
       - name: Build for Apple silicon and Intel
         run: |
           build=(swift build -c release --arch arm64 --arch x86_64)
