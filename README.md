@@ -67,9 +67,23 @@ API directly.
 - Requests recursive rescans when events are dropped or precise change information is unavailable.
 - Bounds the number of pending change notifications during sustained filesystem activity.
 
-Monitoring is entirely event-driven, with no polling or persistent state.
-Changes made remotely on network filesystems may not generate local FSEvents
-notifications.
+## Limitations
+
+The monitor relies entirely on FSEvents. Remote changes on a network share
+can go unreported. On macOS 27.4, if a file has had more than one hard link,
+FSEvents can miss the deletion of the last one. If either affects you, use
+`-repeat watch+300` to have Unison do a full scan every five minutes as
+well as responding to events.
+
+Unison handles ignore rules. Activity in an ignored directory can still wake
+it up. If there are more than 4,096 pending paths, the monitor groups them
+by their first path component and asks Unison to scan the closest common
+parent in each group.
+
+Each independent watch and followed symlink uses an FSEvents stream.
+Following lots of links in a busy directory can increase CPU usage and
+exhaust the available streams. If the monitor can't establish or restore
+a watch, it reports the error and exits.
 
 ## Building from source
 
