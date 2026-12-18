@@ -93,6 +93,18 @@ class WatchSync(unittest.TestCase):
     def test_link_registration_failure(self) -> None:
         self.launch(cycle=True)
 
+    def test_data_volume_link(self) -> None:
+        self.launch()
+        target = self.left.parent / "left-external/data"
+        alias = Path("/System/Volumes/Data" + str(target))
+        if not alias.exists() or not alias.samefile(target):
+            self.skipTest("The temporary directory isn't on the macOS Data volume")
+        replacement = self.left.parent / "replacement"
+        replacement.symlink_to(alias)
+        self.sync(self.left, "link", lambda: replacement.replace(self.left / "link"))
+        self.sync(self.left, "link/event", lambda: (target / "event").write_text("new"))
+        self.assertEqual((self.right / "link/event").read_text(), "new")
+
     def test_redirect_before_dotdot(self) -> None:
         self.launch()
         base = self.left.parent / "left-external"

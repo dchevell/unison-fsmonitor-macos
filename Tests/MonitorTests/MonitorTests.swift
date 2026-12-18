@@ -122,4 +122,20 @@ struct MonitorTests {
     #expect(location.directory.matches(parent + ["CAFÉ"]) == !location.directory.caseSensitive)
     #expect(!location.directory.matches(parent + ["Caféteria"]))
   }
+
+  @Test func directoryIdentityWithoutReadAccess() throws {
+    let dir = temp.appendingPathComponent("dir")
+    try files.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer {
+      try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+      try? files.removeItem(at: temp)
+    }
+    let original = try Directory(dir.path)
+    try files.moveItem(at: dir, to: temp.appendingPathComponent("old"))
+    try files.createDirectory(at: dir, withIntermediateDirectories: false)
+    let replacement = try Directory(dir.path)
+    #expect(replacement != original)
+    try files.setAttributes([.posixPermissions: 0o100], ofItemAtPath: dir.path)
+    #expect(try Directory(dir.path) == replacement)
+  }
 }

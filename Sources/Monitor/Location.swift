@@ -22,23 +22,33 @@ struct MonitorError: Error, CustomStringConvertible {
 // A new directory can have exactly the same path as the one we were watching.
 struct Directory: Equatable {
   let path: Path
-  let device: dev_t
-  let inode: ino_t
+  private let identity: NSObject
   let caseSensitive: Bool
 
   init(_ name: String) throws {
-    guard let resolved = realpath(name, nil) else { throw LookupError(name) }
-    defer { free(resolved) }
-    var info = stat()
-    guard stat(resolved, &info) == 0 else { throw LookupError(name) }
-    guard info.st_mode & S_IFMT == S_IFDIR else { throw LookupError(name, code: ENOTDIR) }
-    guard let string = String(validatingCString: resolved) else {
-      throw MonitorError("Invalid watch directory \(name)")
+    // realpath can leave /System/Volumes/Data in the name. FSEvents
+    // reports the shorter path, even if we registered the longer one.
+    let url = URL(fileURLWithPath: name, isDirectory: true)
+    let values: URLResourceValues
+    do {
+      values = try url.resourceValues(forKeys: [
+        .canonicalPathKey, .fileResourceIdentifierKey, .isDirectoryKey,
+        .volumeSupportsCaseSensitiveNamesKey,
+      ])
+    } catch let error as CocoaError {
+      if let cause = error.underlying as? POSIXError {
+        throw LookupError(name, code: cause.code.rawValue)
+      }
+      throw MonitorError("Cannot look up \(name): \(error.localizedDescription)")
     }
-    path = components(string)
-    device = info.st_dev
-    inode = info.st_ino
-    caseSensitive = pathconf(resolved, _PC_CASE_SENSITIVE) == 1
+    guard values.isDirectory == true else { throw LookupError(name, code: ENOTDIR) }
+    guard let canonical = values.canonicalPath, let id = values.fileResourceIdentifier as? NSObject
+    else {
+      throw MonitorError("Cannot identify watch directory \(name)")
+    }
+    path = components(canonical)
+    identity = id
+    caseSensitive = values.volumeSupportsCaseSensitiveNames == true
   }
 
   func matches(_ event: Path, child: String? = nil) -> Bool {
