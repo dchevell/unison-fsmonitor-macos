@@ -52,10 +52,26 @@ struct MonitorTests {
     dirty.insert(["foo", "later"])
     #expect(first == [["foo"], ["foobar"]])
     #expect(dirty.take() == [["foo", "later"]])
-    for i in 0..<20_000 { dirty.insert(["child", String(i)]) }
-    #expect(dirty.take() == [["child"]])
-    for i in 0..<5000 { dirty.insert(["child", String(i)]) }
-    dirty.insert(["outside"])
+    #expect(dirty.isEmpty)
+  }
+
+  @Test func overflowKeepsUnrelatedChangesSeparate() {
+    var dirty = Changes()
+    for i in 0..<4096 { dirty.insert(["busy", String(i)]) }
+    dirty.insert(["busy", "0"])
+    #expect(dirty.take().count == 4096)
+
+    dirty.insert(["keep", "file"])
+    for i in 0..<6000 { dirty.insert(["busy", "build", String(i)]) }
+    dirty.insert(["other", "a"])
+    dirty.insert(["other", "b"])
+    #expect(dirty.take() == [["busy", "build"], ["keep", "file"], ["other"]])
+
+    for i in 0..<4097 { dirty.insert([String(i), "file"]) }
+    dirty.insert(["later"])
+    #expect(dirty.take() == [[]])
+    dirty.insert(["file"])
+    dirty.insert([])
     #expect(dirty.take() == [[]])
     #expect(dirty.isEmpty)
   }

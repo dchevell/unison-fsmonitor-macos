@@ -13,38 +13,47 @@ private func relative(_ value: String) throws -> Path {
 }
 
 struct Changes {
+  private static let limit = 4096
   private var paths = Set<Path>()
-  private var overflow: Path?
-  var isEmpty: Bool { paths.isEmpty && overflow == nil }
+  private var prefixes: [String: Path] = [:]
+  private var wholeReplica = false
+  var isEmpty: Bool { !wholeReplica && paths.isEmpty && prefixes.isEmpty }
 
   mutating func insert(_ path: Path) {
-    if overflow == nil && !path.isEmpty && paths.count < 4096 {
-      paths.insert(path)
+    guard !wholeReplica else { return }
+    guard !path.isEmpty else {
+      wholeReplica = true
       return
     }
-    // Ask Unison to scan the closest common parent. If that's the root,
-    // an empty path tells Unison to check all its configured paths.
-    var prefix = overflow ?? path
-    for other in paths {
-      while !other.starts(with: prefix) { prefix.removeLast() }
-      if prefix.isEmpty { break }
+    if prefixes.isEmpty {
+      paths.insert(path)
+      guard paths.count > Self.limit else { return }
+      // A busy build directory and one edit elsewhere shouldn't force
+      // Unison to scan the whole replica. Keep the two reports separate.
+      for pending in paths { merge(pending) }
+      paths.removeAll()
+    } else {
+      merge(path)
     }
+    wholeReplica = prefixes.count > Self.limit
+  }
+
+  private mutating func merge(_ path: Path) {
+    let top = path[0]
+    var prefix = prefixes[top] ?? path
     while !path.starts(with: prefix) { prefix.removeLast() }
-    overflow = prefix
-    paths.removeAll()
+    prefixes[top] = prefix
   }
 
   mutating func take() -> [Path] {
-    if let overflow {
-      self.overflow = nil
-      return [overflow]
-    }
+    defer { self = Changes() }
+    if wholeReplica { return [[]] }
+    if !prefixes.isEmpty { return prefixes.values.sorted { $0.lexicographicallyPrecedes($1) } }
     var result: [Path] = []
     for path in paths.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
       if let last = result.last, path.starts(with: last) { continue }
       result.append(path)
     }
-    paths.removeAll()
     return result
   }
 }
