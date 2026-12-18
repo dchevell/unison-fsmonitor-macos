@@ -37,13 +37,10 @@ jobs:
         with:
           python-version: '3.13'
       - run: swift test --no-parallel
-      - name: Show the stack if the tests crashed
-        if: failure()
-        run: |
-          shopt -s nullglob
-          for report in "$HOME"/Library/Logs/DiagnosticReports/*[Tt]est*.ips; do
-            jq -r '.threads[]? | select(.triggered) | .frames[].symbol' "$report"
-          done
+        id: tests
+      - name: Reproduce test failures with Address Sanitizer
+        if: failure() && steps.tests.outcome == 'failure'
+        run: ASAN_OPTIONS=handle_segv=1 swift test --no-parallel --sanitize address
       - name: Build for Apple silicon and Intel
         run: |
           build=(swift build -c release --arch arm64 --arch x86_64)
