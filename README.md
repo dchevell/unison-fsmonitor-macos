@@ -15,7 +15,17 @@ in Swift.
 
 ## Installation
 
-Download the signed and notarised binary and its SHA-256 checksum from
+The [Homebrew cask](https://github.com/dchevell/homebrew-tap) installs the
+signed and notarised release.
+
+```sh
+brew install --cask dchevell/tap/unison-fsmonitor
+```
+
+If you installed `unison-fsmonitor` manually in Homebrew's `bin` directory,
+move that copy aside first.
+
+For a manual installation, download the binary and its SHA-256 checksum from
 [Releases](https://github.com/dchevell/unison-fsmonitor-macos/releases/latest).
 
 ```sh
