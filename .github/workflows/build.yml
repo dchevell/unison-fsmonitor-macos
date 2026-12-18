@@ -1,4 +1,4 @@
-name: Build and test
+name: Build, test and release
 
 on:
   push:
@@ -11,13 +11,28 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     runs-on: macos-15
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check the release tag
+        id: version
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
+          echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.13'
@@ -45,33 +60,133 @@ jobs:
           tar -xzf unison.tar.gz unison-2.54.0-macos-arm64/bin/unison
           cd "$GITHUB_WORKSPACE"
           PATH="$RUNNER_TEMP/unison-2.54.0-macos-arm64/bin:$PATH" python3 Tests/unison.py -v
-      - name: Package the executable
-        run: |
-          tar -czf unison-fsmonitor-macos.tar.gz LICENSE -C .build/release unison-fsmonitor
-          shasum -a 256 unison-fsmonitor-macos.tar.gz > unison-fsmonitor-macos.tar.gz.sha256
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Stage the tested binary for signing
+        if: steps.version.outputs.tag
+        run: cp .build/release/unison-fsmonitor .
+      - name: Save the tested binary for signing
+        if: steps.version.outputs.tag
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: unison-fsmonitor-macos
+          name: unsigned
           path: |
-            unison-fsmonitor-macos.tar.gz
-            unison-fsmonitor-macos.tar.gz.sha256
+            unison-fsmonitor
+            LICENSE
           if-no-files-found: error
+          retention-days: 7
 
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  publish:
     needs: build
-    runs-on: ubuntu-latest
+    if: needs.build.outputs.tag && github.repository == 'dchevell/unison-fsmonitor-macos'
+    environment: release
+    runs-on: macos-15
     permissions:
       contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.build.outputs.tag }}
     steps:
-      # I sign and notarise the download on my Mac before adding it to the release.
-      - name: Draft the release
+      - name: Check for an existing release
+        id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Publishing from GitHub can create the tag and the release in one go.
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null; then
-            exit 0
+          if state=$(gh release view "$TAG" --json isDraft,isPrerelease); then
+            jq -e '.isPrerelease == false' <<< "$state"
+            if jq -e '.isDraft' <<< "$state"; then
+              echo 'draft=true' >> "$GITHUB_OUTPUT"
+            else
+              echo 'published=true' >> "$GITHUB_OUTPUT"
+            fi
           fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --generate-notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: steps.check.outputs.published != 'true'
+        with:
+          name: unsigned
+      - name: Sign with Developer ID
+        if: steps.check.outputs.published != 'true'
+        env:
+          CERTIFICATE: ${{ secrets.SIGNING_CERTIFICATE }}
+          PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          p12="$RUNNER_TEMP/signing.p12"
+          trap 'rm -f "$p12"; security delete-keychain "$keychain"' EXIT
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf %s "$CERTIFICATE" | base64 -D > "$p12"
+          security import "$p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          chmod 755 unison-fsmonitor
+          codesign --force --sign "Developer ID Application" --keychain "$keychain" \
+            --identifier io.github.dchevell.unison-fsmonitor --options runtime --timestamp unison-fsmonitor
+          codesign --verify --strict --all-architectures unison-fsmonitor
+      - name: Notarise the signed binary
+        if: steps.check.outputs.published != 'true'
+        env:
+          API_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+        run: |
+          set -eu
+          umask 077
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$API_KEY" > "$key"
+          zip -q submission.zip unison-fsmonitor
+          xcrun notarytool submit submission.zip --key "$key" --key-id "$KEY_ID" --issuer "$ISSUER" \
+            --wait --timeout 45m --output-format json | tee submission.json
+          jq -e '.status == "Accepted"' submission.json
+          codesign --verify --strict --all-architectures --check-notarization unison-fsmonitor
+      - name: Publish the release
+        if: steps.check.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ steps.check.outputs.draft }}
+        run: |
+          archive=unison-fsmonitor-macos.tar.gz
+          tar -czf "$archive" LICENSE unison-fsmonitor
+          shasum -a 256 "$archive" > "$archive.sha256"
+          if [[ "$DRAFT" == true ]]; then
+            gh release upload "$TAG" "$archive" "$archive.sha256" --clobber
+            gh release edit "$TAG" --draft=false
+          else
+            gh release create "$TAG" --verify-tag --generate-notes "$archive" "$archive.sha256"
+          fi
+
+  homebrew:
+    needs: [build, publish]
+    runs-on: macos-15
+    environment: release
+    concurrency: homebrew
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the published download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=unison-fsmonitor-macos.tar.gz
+          gh release download "$GITHUB_REF_NAME" -p "$archive" -p "$archive.sha256"
+          shasum -a 256 "$archive" | diff - "$archive.sha256"
+          tar -xOzf "$archive" unison-fsmonitor > "$RUNNER_TEMP/unison-fsmonitor"
+          lipo "$RUNNER_TEMP/unison-fsmonitor" -verify_arch arm64
+          lipo "$RUNNER_TEMP/unison-fsmonitor" -verify_arch x86_64
+          codesign --verify --strict --all-architectures --check-notarization \
+            -R='notarized and anchor apple generic and identifier "io.github.dchevell.unison-fsmonitor" and certificate leaf[subject.OU] = "266E55G75D"' \
+            "$RUNNER_TEMP/unison-fsmonitor"
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        id: tap
+        with:
+          client-id: ${{ secrets.TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+          owner: dchevell
+          repositories: homebrew-tap
+          permission-contents: write
+      - name: Update the Homebrew cask
+        env:
+          GH_TOKEN: ${{ steps.tap.outputs.token }}
+        run: python3 .github/update-cask.py "$GITHUB_REF_NAME"
