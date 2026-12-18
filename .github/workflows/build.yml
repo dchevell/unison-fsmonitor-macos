@@ -36,6 +36,15 @@ jobs:
           codesign --verify --all-architectures "$helper"
       - name: Test the release build
         run: python3 Tests/helper.py -v
+      - name: Test with Unison 2.54.0
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 3 -o unison.tar.gz \
+            https://github.com/bcpierce00/unison/releases/download/v2.54.0/unison-2.54.0-macos-arm64.tar.gz
+          echo '51cc9ad9f014e5c2ce0876bd9e398bd3cf6e671930d1193d7bc7e4a4b90a791f  unison.tar.gz' | shasum -a 256 -c -
+          tar -xzf unison.tar.gz unison-2.54.0-macos-arm64/bin/unison
+          cd "$GITHUB_WORKSPACE"
+          PATH="$RUNNER_TEMP/unison-2.54.0-macos-arm64/bin:$PATH" python3 Tests/unison.py -v
       - name: Package the executable
         run: |
           tar -czf unison-fsmonitor-macos.tar.gz LICENSE -C .build/release unison-fsmonitor
