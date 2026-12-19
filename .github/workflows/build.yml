@@ -117,17 +117,18 @@ jobs:
           password=$(openssl rand -hex 32)
           security create-keychain -p "$password" "$keychain"
           security unlock-keychain -p "$password" "$keychain"
+          # The runner needs to find both the identity and Apple's intermediate in here.
+          security list-keychains -d user -s "$keychain"
           printf %s "$CERTIFICATE" | base64 -D > "$p12"
           security import "$p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-          # codesign can miss the intermediate in a temporary keychain, even with --keychain.
-          security find-certificate -c "Developer ID Application:" -p "$keychain" > "$RUNNER_TEMP/leaf.pem"
-          if ! security verify-cert -q -L -p codeSign -c "$RUNNER_TEMP/leaf.pem"; then
-            security find-certificate -c "Developer ID Certification Authority" -p "$keychain" > "$RUNNER_TEMP/ca.pem"
-            security add-certificates -k "$HOME/Library/Keychains/login.keychain-db" "$RUNNER_TEMP/ca.pem"
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / { print $2 }')
+          if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::Expected one valid Developer ID Application identity in the signing keychain"
+            exit 1
           fi
           chmod 755 unison-fsmonitor
-          codesign --force --sign "Developer ID Application" --keychain "$keychain" \
+          codesign --force --sign "$identity" \
             --identifier io.github.dchevell.unison-fsmonitor --options runtime --timestamp unison-fsmonitor
           codesign --verify --strict --all-architectures unison-fsmonitor
       - name: Notarise the signed binary
